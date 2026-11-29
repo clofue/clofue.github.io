@@ -4414,6 +4414,73 @@ var PAPER_FONT='"Playfair Display","DejaVu Serif","Noto Serif",Georgia,"Times Ne
 var PAPER_YLABEL={gdp:'GDP',prestige:'Prestige',gdp_capita:'GDP per capita',literacy:'Literacy (%)',sol:'Average standard of living',trend_loyalists:'Loyalists (% of pops)',trend_radicals:'Radicals (% of pops)',population:'Population (millions)',army:'Army size',navy:'Navy size',innovation:'Innovation'};
 var PAPER_LINE_METRICS={gdp:1,prestige:1,gdp_capita:1,literacy:1,sol:1,trend_loyalists:1,trend_radicals:1,population:1};
 
+function chartDateCoordinates(labels){
+  var dates=labels.map(function(label){
+    if(typeof label!=='string')return NaN;
+    var match=/^(\d{4})[-.](\d{1,2})(?:[-.](\d{1,2}))?$/.exec(label);
+    return match?Date.UTC(Number(match[1]),Number(match[2])-1,Number(match[3]||1)):NaN;
+  });
+  return dates.every(function(date,i){return Number.isFinite(date)&&(i===0||date>dates[i-1]);})?dates:null;
+}
+
+function interpolateChartGaps(values,dates){
+  var valuesWithEstimates=values.slice();
+  var estimated=new Set();
+  var last=-1;
+  values.forEach(function(value,index){
+    if(!Number.isFinite(value))return;
+    if(last>=0){
+      for(var gap=last+1;gap<index;gap++){
+        var fraction=(dates[gap]-dates[last])/(dates[index]-dates[last]);
+        valuesWithEstimates[gap]=values[last]+(value-values[last])*fraction;
+        estimated.add(gap);
+      }
+    }
+    last=index;
+  });
+  return {values:valuesWithEstimates,estimated:estimated};
+}
+
+var estimateChartGaps={
+  id:'estimateChartGaps',
+  beforeInit:function(chart){
+    if(chart.config.type!=='line')return;
+    var data=chart.config.data;
+    var dates=chartDateCoordinates(data.labels||[]);
+    if(!dates||dates.length<3)return;
+    var flags=[];
+    data.datasets.forEach(function(dataset,index){
+      if((dataset.type&&dataset.type!=='line')||dataset.data.length!==dates.length||
+         !dataset.data.every(function(value){return value==null||Number.isFinite(value);}))return;
+      var result=interpolateChartGaps(dataset.data,dates);
+      if(!result.estimated.size)return;
+      flags[index]=result.estimated;
+      dataset.data=result.values;
+      var segment=dataset.segment||{};
+      var dash=segment.borderDash;
+      dataset.segment=Object.assign({},segment,{borderDash:function(ctx){
+        if(result.estimated.has(ctx.p0DataIndex)||result.estimated.has(ctx.p1DataIndex))return [5,4];
+        return typeof dash==='function'?dash(ctx):dash;
+      }});
+    });
+    if(!flags.some(Boolean))return;
+    var options=chart.config.options;
+    var plugins=options.plugins||(options.plugins={});
+    if(plugins.tooltip===false)return;
+    var tooltip=plugins.tooltip||(plugins.tooltip={});
+    var callbacks=tooltip.callbacks||(tooltip.callbacks={});
+    var original=callbacks.label;
+    callbacks.label=function(item){
+      var label=original?original.call(this,item):(item.dataset.label?item.dataset.label+': ':'')+item.formattedValue;
+      if(!flags[item.datasetIndex]?.has(item.dataIndex))return label;
+      if(Array.isArray(label))return label.concat('Estimated between recorded points');
+      return label==null?'Estimated':label+' (estimated)';
+    };
+  }
+};
+Chart.register(estimateChartGaps);
+
+
 Chart.defaults.font.family = "Noto Sans,system-ui,sans-serif";
 Chart.register({
   id:'paper',
@@ -6147,34 +6214,53 @@ function stopGlobe(){
 }
 
 
+async function loadDemoArchive(key){
+  var chunks=[];
+  for(var part=1;part<=2;part++){
+    var name=key+'-'+part+'.js';
+    var chunk=await new Promise(function(resolve,reject){
+      var script=document.createElement('script');
+      script.src=name;
+      script.onload=function(){
+        script.remove();
+        var data=globalThis.analyserDemoChunk;
+        delete globalThis.analyserDemoChunk;
+        if(typeof data!=='string')reject(new Error('Invalid demo asset: '+name));
+        else resolve(data);
+      };
+      script.onerror=function(){script.remove();reject(new Error('Cannot load '+name+'. Keep the four demo files next to index.html.'));};
+      document.head.appendChild(script);
+    });
+    chunks.push(chunk);
+  }
+  return JSZip.loadAsync(await new Blob(chunks.map(function(chunk){
+    var bytes=atob(chunk);
+    return Uint8Array.from(bytes,function(character){return character.charCodeAt(0);});
+  })).arrayBuffer());
+}
+
 async function loadDemo(){
   var button=document.getElementById('demoSaveButton');
   if(button.disabled)return;
-  if(typeof JSZip==='undefined'){L('ERROR: The ZIP library could not load.');return;}
+  if(typeof JSZip==='undefined'){L('ERROR: The ZIP library could not load. Check your internet connection.');return;}
   button.disabled=true;
   try{
-    L('Opening bundled demo saves...');
-    var response=await fetch('./demo-saves.zip');
-    if(!response.ok)throw new Error('Could not download the demo saves (HTTP '+response.status+').');
-    var zip=await JSZip.loadAsync(await response.arrayBuffer());
-    var names=['Season 0.v3','Session 1 Autosave.v3','Imperia 1853-01.v3'];
-    for(var name of names){
-      if(name==='Imperia 1853-01.v3'){
-        var imperiaResponse=await fetch('./imperia-1853.zip');
-        if(!imperiaResponse.ok)throw new Error('Could not download the Imperia save (HTTP '+imperiaResponse.status+').');
-        zip=await JSZip.loadAsync(await imperiaResponse.arrayBuffer());
+    var groups=[['demo-saves',['Season 0.v3','Session 1 Autosave.v3']],['imperia-1853',['Imperia 1853-01.v3']]];
+    for(var group of groups){
+      var remaining=group[1].filter(function(name){return !saves.some(function(save){return save.name===name.slice(0,-3);});});
+      if(!remaining.length)continue;
+      L('Opening bundled demo saves...');
+      var zip=await loadDemoArchive(group[0]);
+      for(var name of remaining){
+        var entry=zip.file(name);
+        if(!entry)throw new Error('Bundled save missing: '+name);
+        var blob=await entry.async('blob');
+        await loadSave(new File([blob],name));
       }
-      var entry=zip.file(name);
-      if(!entry)throw new Error('Bundled save missing: '+name);
-      if(saves.some(function(save){return save.name===name.slice(0,-3);}))continue;
-      L('Extracting '+name+'...');
-      var blob=await entry.async('blob');
-      await loadSave(new File([blob],name));
     }
   }catch(error){L('ERROR: '+error.message);}
   finally{button.disabled=false;}
 }
-
 </script>
 
 </body>
