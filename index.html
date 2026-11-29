@@ -6215,6 +6215,16 @@ function stopGlobe(){
 
 
 async function loadDemoArchive(key){
+  if(location.protocol==='http:'||location.protocol==='https:'){
+    var archive=key+'.zip';
+    try{
+      var response=await fetch(new URL(archive,document.baseURI));
+      if(!response.ok)throw new Error('HTTP '+response.status);
+      return await JSZip.loadAsync(await response.arrayBuffer());
+    }catch(error){
+      throw new Error('Could not load '+archive+' ('+error.message+'). Upload it beside index.html on the GitHub Pages publishing branch.');
+    }
+  }
   var chunks=[];
   for(var part=1;part<=2;part++){
     var name=key+'-'+part+'.js';
@@ -6228,7 +6238,7 @@ async function loadDemoArchive(key){
         if(typeof data!=='string')reject(new Error('Invalid demo asset: '+name));
         else resolve(data);
       };
-      script.onerror=function(){script.remove();reject(new Error('Cannot load '+name+'. Keep the four demo files next to index.html.'));};
+      script.onerror=function(){script.remove();reject(new Error('Cannot load '+name+'. Open the published GitHub Pages URL, or use the Windows package to load demos locally.'));};
       document.head.appendChild(script);
     });
     chunks.push(chunk);
