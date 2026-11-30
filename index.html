@@ -2647,8 +2647,34 @@ var TIER_CLASS={
   insignificant_power:'tier-other',decentralized_power:'tier-other'
 };
 
+function getLedgerPeasantShares(sv){
+  if(sv._ledgerPeasantShares)return sv._ledgerPeasantShares;
+  var totals={},shares={};
+  var manager=/^pops=\{\s*database=\{/m.exec(sv.raw);
+  if(manager){
+    var start=manager.index+manager[0].lastIndexOf('{');
+    mapDatabaseRecords(blkAt(sv.raw,start,sv.raw.length-start),function(_,record){
+      var location=stateMapNumber(record,'location');
+      var state=location!==null&&sv._mapStates[location];
+      if(!state)return;
+      var workforce=stateMapNumber(record,'workforce')||0;
+      var dependents=stateMapNumber(record,'dependents')||0;
+      var total=totals[state.tag]||(totals[state.tag]={population:0,peasants:0});
+      total.population+=workforce+dependents;
+      if(/^[ \t]*type="?peasants"?[ \t]*$/m.test(record))total.peasants+=workforce;
+    });
+  }
+  Object.keys(totals).forEach(function(tag){
+    var total=totals[tag];
+    if(total.population>0)shares[tag]=total.peasants/total.population*100;
+  });
+  sv._ledgerPeasantShares=shares;
+  return shares;
+}
+
 function buildLedgerData(sv,filterPlayers){
   if(!sv)return [];
+  var peasantShares=getLedgerPeasantShares(sv);
 
   // Use rankings from this specific save
   var tierRows=sv.tiers;
@@ -2721,17 +2747,7 @@ function buildLedgerData(sv,filterPlayers){
       credit:budgetData?budgetData.credit:null,
       construction:budgetData?budgetData.construction:null,
       cnstr_pts:getConstructionPoints(sv,e.tag),
-      peasants_pct:(function(){
-        var blk=blkAt(sv.raw,(function(){var entry=null;Object.keys(sv.idx).forEach(function(id){if(sv.idx[id].tag===e.tag)entry=sv.idx[id];});return entry?entry.pos+entry.id.length+2:0;}()),500000);
-        if(!blk)return null;
-        var sub=/\bpopulation_subsisting_workforce=([\d.]+)/.exec(blk);
-        var lo=/\bpopulation_lower_strata=([\d.]+)/.exec(blk);
-        var mi=/\bpopulation_middle_strata=([\d.]+)/.exec(blk);
-        var up=/\bpopulation_upper_strata=([\d.]+)/.exec(blk);
-        if(!sub||!lo||!mi||!up)return null;
-        var total=parseFloat(lo[1])+parseFloat(mi[1])+parseFloat(up[1]);
-        return total>0?(parseFloat(sub[1])/total*100):null;
-      })(),
+      peasants_pct:peasantShares[e.tag]??null,
       cnstr_employed:(function(){var emp=getConstructionEmployment(sv);return emp[e.tag]?emp[e.tag].staffing:null;})(),
       cnstr_pm:(function(){var emp=getConstructionEmployment(sv);return emp[e.tag]?emp[e.tag].pmCount:null;})(),
       cnstr_lab_pct:(function(){var emp=getConstructionEmployment(sv);var pm=emp[e.tag]?emp[e.tag].pmCount:null;if(!pm)return null;var totalPops=0,totalLabs=0;Object.keys(pm).forEach(function(p){var wf=CNSTR_PM_WORKFORCE[p];var labs=wf?wf.laborers:800;totalPops+=pm[p]*1000;totalLabs+=pm[p]*labs;});return totalPops>0?totalLabs/totalPops*100:null;})(),
