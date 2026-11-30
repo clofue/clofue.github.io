@@ -2820,7 +2820,7 @@ var LEDGER_COLS=[
     var sv=saves.find(function(s){return s.id===currentLedgerSave;})||saves[saves.length-1];
     var players=sv?getPlayers(sv):{};
     var playerName=players[r.tag];
-    var playerBadge=playerName?'<span style="font-size:.68rem;color:var(--green);margin-left:.35rem;">● '+playerName+'</span>':'';
+    var playerBadge=playerName?'<span style="font-size:.68rem;color:var(--green);margin-left:.35rem;">● '+escapePlayerName(playerName)+'</span>':'';
     return '<span style="font-weight:600">'+tagName(r.tag)+'</span> <span style="opacity:.45;font-size:.72em">('+r.tag+')</span>'+playerBadge;
   }},
   {key:'tier',       label:'Tier',       fmt:function(r){
@@ -5188,6 +5188,7 @@ function removeSave(id){
   if(mapChartPanel&&saves.length===1)closeMapCountryCharts();
   saves=saves.filter(function(sv){return sv.id!==id;});
   tierCache={};
+  syncPlayerTags();
   renderSaveSlots();
   if(!saves.length){
     if(campaignData){document.body.classList.add('campaign-only');switchTab('campaign');L('Campaign JSON is still loaded.');return;}
@@ -5520,28 +5521,51 @@ async function loadSave(file){
 }
 // ── Players ───────────────────────────────────────────
 var playerTags={};
+var playerCache={};
+var recordedPlayersBySave=new WeakMap();
+
 function syncPlayerTags(){
   playerTags={};
+  playerCache={};
+  var known={};
   saves.forEach(function(sv){
-    var players=getPlayers(sv);
-    Object.keys(players).forEach(function(tag){playerTags[tag]=true;});
+    if(!recordedPlayersBySave.has(sv))recordedPlayersBySave.set(sv,parsePlayers(sv));
+    Object.assign(known,recordedPlayersBySave.get(sv));
+    var players={};
+    Object.values(sv.idx).forEach(function(country){
+      if(Object.hasOwn(known,country.tag)){
+        players[country.tag]=known[country.tag];
+        playerTags[country.tag]=true;
+      }
+    });
+    playerCache[sv.id]=players;
   });
 }
+
 function parsePlayers(sv){
-  var text=sv.raw,result={};
-  var pm=/\bprevious_played=\{([\s\S]+?)\}\n/.exec(text);
-  if(!pm)return result;
-  var re2=/idtype=(\d+)\s+name="([^"]*)"/g,m;
-  while((m=re2.exec(pm[1]))!==null){
-    if(sv.idx[m[1]])result[sv.idx[m[1]].tag]=m[2];
+  var result={};
+  var start=/\bprevious_played\s*=\s*\{/.exec(sv.raw);
+  if(!start)return result;
+  var record=/\s*\{((?:"(?:\\.|[^"\\])*"|[^"{}])*)\}/y;
+  record.lastIndex=start.index+start[0].length;
+  var match;
+  while((match=record.exec(sv.raw))){
+    var id=/\bidtype\s*=\s*(\d+)/.exec(match[1]);
+    var name=/\bname\s*=\s*"((?:\\.|[^"\\])*)"/.exec(match[1]);
+    if(id&&name&&name[1]&&sv.idx[id[1]])result[sv.idx[id[1]].tag]=name[1].replace(/\\(["\\])/g,'$1');
   }
   return result;
 }
-var playerCache={};
+
 function getPlayers(sv){
-  if(!playerCache[sv.id])playerCache[sv.id]=parsePlayers(sv);
-  return playerCache[sv.id];
+  return playerCache[sv.id]||{};
 }
+
+function escapePlayerName(name){
+  var chars={'&':'&amp;','<':'&lt;','>':'&gt;'};
+  return name.replace(/[&<>]/g,function(character){return chars[character];});
+}
+
 
 // ── Players-only toggle (graph) ───────────────────────
 var graphPlayersOnly=false;
