@@ -241,6 +241,9 @@ body.map-workspace{display:flex;flex-direction:column;height:100dvh;max-width:no
 .campaign-table{width:100%;border-collapse:collapse;background:var(--paper2);font-variant-numeric:tabular-nums;}
 .campaign-table th,.campaign-table td{padding:.4rem .7rem;text-align:right;border-bottom:1px solid #c4a97a55;white-space:nowrap;}
 .campaign-table th:first-child,.campaign-table td:first-child{text-align:left;}
+.ledger-change{display:flex;flex-direction:column;align-items:flex-end;font-size:.66rem;font-weight:600;line-height:1.1;white-space:nowrap;margin-top:.15rem;}
+.ledger-change-up{color:var(--green);}
+.ledger-change-down{color:var(--red);}
 </style>
 <!-- Bundled font licenses
 PlayfairDisplay
@@ -630,6 +633,7 @@ All rights reserved.
 <div id="ledgerView">
   <div class="ledger-save-bar" id="ledgerSaveBar"></div>
   <div class="ledger-pin-bar">
+    <span id="ledgerComparison" class="world-scope"></span>
     <span id="ledgerPinStatus" role="status">Click a column heading or value to freeze that column.</span>
     <button class="prod-save-btn" id="ledgerUnpin" type="button" hidden>Unpin</button>
   </div>
@@ -2643,9 +2647,7 @@ var TIER_CLASS={
   insignificant_power:'tier-other',decentralized_power:'tier-other'
 };
 
-function buildLedgerData(){
-  // Use the selected save only — not the merged timeline
-  var sv=saves.find(function(s){return s.id===currentLedgerSave;})||saves[saves.length-1];
+function buildLedgerData(sv,filterPlayers){
   if(!sv)return [];
 
   // Use rankings from this specific save
@@ -2755,9 +2757,8 @@ function buildLedgerData(){
       })(),
     });
   });
-  if(ledgerPlayersOnly){
-    var sv2=saves.find(function(s){return s.id===currentLedgerSave;})||saves[saves.length-1];
-    var plrs=sv2?getPlayers(sv2):{};
+  if(filterPlayers&&ledgerPlayersOnly){
+    var plrs=getPlayers(sv);
     rows=rows.filter(function(r){return !!plrs[r.tag];});
   }
   return rows;
@@ -2796,8 +2797,13 @@ function renderLedger(){
 
   L('Building ledger…');
   setTimeout(function(){
-    var rows=buildLedgerData();
-    renderLedgerTable(rows);
+    var selected=saves.find(function(save){return save.id===currentLedgerSave;});
+    if(!selected)return;
+    var previous=ledgerPreviousSave(selected);
+    var rows=buildLedgerData(selected,true);
+    var baseline=new Map(previous?buildLedgerData(previous,false).map(function(row){return [row.tag,row];}):[]);
+    document.getElementById('ledgerComparison').textContent=previous?'Changes since '+previous.date:'';
+    renderLedgerTable(rows,baseline);
     L('Ledger — '+rows.length+' nations.');
   },30);
 }
@@ -2879,7 +2885,45 @@ var LEDGER_COLS=[
 var ledgerPinnedKey=null;
 var ledgerWidthObserver=null;
 
-function renderLedgerTable(rows){
+function ledgerPreviousSave(selected){
+  var date=saveDateOrder(selected.date);
+  if(date<0)return null;
+  return saves.slice().reverse().find(function(save){
+    var earlier=saveDateOrder(save.date);
+    return earlier>=0&&earlier<date;
+  })||null;
+}
+
+function ledgerValueChange(current,previous){
+  if(!Number.isFinite(current)||!Number.isFinite(previous)||current===previous)return null;
+  var delta=current-previous;
+  var percent=previous===0?null:delta/Math.abs(previous)*100;
+  return {up:delta>0,percent:Number.isFinite(percent)?percent:null};
+}
+
+function appendLedgerChange(cell,change){
+  var indicator=document.createElement('span');
+  indicator.className='ledger-change '+(change.up?'ledger-change-up':'ledger-change-down');
+  var arrow=document.createElement('span');
+  arrow.textContent=String.fromCharCode(change.up?8593:8595);
+  arrow.setAttribute('aria-hidden','true');
+  indicator.appendChild(arrow);
+  var label=change.up?'Increased':'Decreased';
+  if(change.percent!==null){
+    var percent=document.createElement('span');
+    var magnitude=Math.abs(change.percent);
+    percent.textContent=(change.up?'+':'-')+(magnitude<.05?'<0.1':magnitude.toLocaleString(undefined,{maximumFractionDigits:1}))+'%';
+    indicator.appendChild(percent);
+    label+=' by '+(magnitude<.05?'less than 0.1':magnitude.toFixed(1))+' percent';
+  }else{
+    label+=' from zero';
+  }
+  indicator.title=label+' compared with the previous save';
+  indicator.setAttribute('aria-label',indicator.title);
+  cell.appendChild(indicator);
+}
+
+function renderLedgerTable(rows,baseline){
   // Sort
   var col=ledgerSortCol, dir=ledgerSortDir;
   var sorted=rows.slice().sort(function(a,b){
@@ -2904,7 +2948,7 @@ function renderLedgerTable(rows){
       var sortKey=c.key==='tier'?'prestige_rank':c.key;
       if(ledgerSortCol===sortKey){ledgerSortDir*=-1;}
       else{ledgerSortCol=sortKey;ledgerSortDir=sortKey==='prestige_rank'||sortKey==='rank'?1:-1;}
-      renderLedgerTable(rows);
+      renderLedgerTable(rows,baseline);
     });
     head.appendChild(th);
   });
@@ -2918,18 +2962,23 @@ function renderLedgerTable(rows){
   var unpin=document.getElementById('ledgerUnpin');
   status.textContent=pinnedColumn?'Frozen column: '+pinnedColumn.label:'Click a column heading or value to freeze that column.';
   unpin.hidden=!pinnedColumn;
-  unpin.onclick=function(){ledgerPinnedKey=null;renderLedgerTable(rows);};
+  unpin.onclick=function(){ledgerPinnedKey=null;renderLedgerTable(rows,baseline);};
   body.innerHTML='';
   sorted.forEach(function(r){
     var tr=document.createElement('tr');
     columns.forEach(function(c,index){
       var td=document.createElement('td');
       td.innerHTML=c.fmt(r);
+      if(index>1&&td.textContent.trim()!==String.fromCharCode(8212)){
+        var earlier=baseline.get(r.tag);
+        var change=earlier&&ledgerValueChange(r[c.key],earlier[c.key]);
+        if(change)appendLedgerChange(td,change);
+      }
       if(c===pinnedColumn)td.classList.add('ledger-pinned-column');
       if(index>1)td.addEventListener('click',function(){
         if(ledgerPinnedKey===c.key)return;
         ledgerPinnedKey=c.key;
-        renderLedgerTable(rows);
+        renderLedgerTable(rows,baseline);
       });
       tr.appendChild(td);
     });
