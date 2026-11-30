@@ -2341,63 +2341,38 @@ function applyGoodsVersion(is115){
 }
 
 // Parse production data from a save
-function parseProduction(sv){
-  var text=sv.raw;
-  // Build state->country map
-  var s2c={};
-  Object.keys(sv.idx).forEach(function(cid){
-    var e=sv.idx[cid];
-    var start=e.pos+e.id.length+2;
-    var ob=text.indexOf('{',start);if(ob<0)return;
-    var d=1,i=ob+1,L2=Math.min(text.length,ob+500000);
-    while(i<L2&&d>0){if(text[i]==='{')d++;else if(text[i]==='}')d--;i++;}
-    var blk=text.slice(ob+1,i-1);
-    var sm=/\bstates=\{\s*([\d\s]+)\}/.exec(blk);
-    if(sm)sm[1].trim().split(/\s+/).forEach(function(sid){s2c[sid]=e.tag;});
-  });
-
-  // Find building_manager
-  var bm=/\nbuilding_manager=\{/.exec(text);if(!bm)return{};
-  var ob2=text.indexOf('{',bm.index),d2=1,ii=ob2+1,lim=Math.min(text.length,ob2+60000000);
-  while(ii<lim&&d2>0){if(text[ii]==='{')d2++;else if(text[ii]==='}')d2--;ii++;}
-  var bmBlk=text.slice(ob2+1,ii-1);
-
-  var cGoods={};
-  var pos=0,len=bmBlk.length;
-  while(pos<len){
-    var nl=bmBlk.indexOf('\n',pos);if(nl<0)break;
-    var ls=nl+1,j=ls;
-    while(j<len&&bmBlk[j]>='0'&&bmBlk[j]<='9')j++;
-    if(j>ls&&j+1<len&&bmBlk[j]==='='&&bmBlk[j+1]==='{'){
-      var ob3=bmBlk.indexOf('{',ls),d3=1,k=ob3+1,lim3=Math.min(len,ob3+20000);
-      while(k<lim3&&d3>0){if(bmBlk[k]==='{')d3++;else if(bmBlk[k]==='}')d3--;k++;}
-      var blk=bmBlk.slice(ob3+1,k-1);
-      var stm=/\bstate=(\d+)/.exec(blk);
-      if(stm){
-        var country=s2c[stm[1]];
-        if(country){
-          var ogm=/\boutput_goods=\{/.exec(blk);
-          if(ogm){
-            var ogOb=blk.indexOf('{',ogm.index),d4=1,kk=ogOb+1,lim4=Math.min(blk.length,ogOb+5000);
-            while(kk<lim4&&d4>0){if(blk[kk]==='{')d4++;else if(blk[kk]==='}')d4--;kk++;}
-            var ogBlk=blk.slice(ogOb+1,kk-1);
-            var gre=/(\d+)=\{\s*value=([\d.]+)/g,gm;
-            while((gm=gre.exec(ogBlk))!==null){
-              var val=parseFloat(gm[2]);
-              if(val>0){
-                if(!cGoods[country])cGoods[country]={};
-                if(!cGoods[country][gm[1]])cGoods[country][gm[1]]=0;
-                cGoods[country][gm[1]]+=val;
-              }
-            }
-          }
-        }
+function getBuildingGoods(sv){
+  if(sv._buildingGoods)return sv._buildingGoods;
+  var totals={output:{},input:{}};
+  var raw=sv.raw;
+  var manager=/^building_manager\s*=\s*\{\s*database\s*=\s*\{/m.exec(raw);
+  if(!manager)return totals;
+  var start=manager.index+manager[0].lastIndexOf('{');
+  var database=blkAt(raw,start,raw.length-start);
+  mapDatabaseRecords(database,function(_,record){
+    var state=/^[ \t]*state\s*=\s*(\d+)/m.exec(record);
+    var owner=state&&sv._mapStates[state[1]];
+    if(!owner||owner.tag==='__UNCOLONIZED__')return;
+    ['output','input'].forEach(function(direction){
+      var field=new RegExp('\\b'+direction+'_goods\\s*=\\s*\\{').exec(record);
+      if(!field)return;
+      var goods=blkAt(record,field.index);
+      if(!goods)return;
+      var values=totals[direction][owner.tag]||(totals[direction][owner.tag]={});
+      for(var match of goods.matchAll(/\b(\d+)\s*=\s*\{\s*value\s*=\s*(-?\d+(?:\.\d+)?)/g)){
+        var value=Number(match[2]);
+        if(value>0)values[match[1]]=(values[match[1]]||0)+value;
       }
-      pos=k;
-    }else{pos=nl+1;}
-  }
-  return cGoods;
+    });
+  });
+  sv._buildingGoods=totals;
+  return totals;
 }
+
+function parseProduction(sv){
+  return getBuildingGoods(sv).output;
+}
+
 
 var prodCache={};   // { saveId: cGoods }
 var currentProdSave=null;
@@ -2462,11 +2437,19 @@ function renderProduction(){
   var sv=saves.find(function(s){return s.id===currentProdSave;});
   if(!sv)return;
 
+  var grid=document.getElementById('goodsGrid');
+  grid.textContent='Loading production data...';
   L('Parsing production data for '+sv.name+'…');
   setTimeout(function(){
-    var table=buildGoodsTable(sv);
-    renderGoodsGrid(table,'');
-    L('Done — '+table.length+' goods shown.');
+    if(currentProdSave!==sv.id)return;
+    try{
+      var table=buildGoodsTable(sv);
+      renderGoodsGrid(table,document.getElementById('prodSearch').value);
+      L('Done — '+table.length+' goods found.');
+    }catch(error){
+      grid.textContent='Production data could not be loaded for this save.';
+      L('ERROR: '+error.message);
+    }
   },30);
 }
 
@@ -2607,6 +2590,7 @@ function renderGoodsGrid(table, filter){
   var prices=sv?getMarketPrices(sv):{};
 
   var filtered=filter?table.filter(function(g){return g.name.toLowerCase().indexOf(filter.toLowerCase())>=0||g.emoji===filter;}):table;
+  if(!filtered.length)grid.textContent=filter?'No goods match your search.':'No production data found for this selection.';
   filtered.forEach(function(g){
     var card=document.createElement('div');
     renderCardContent(card, g, prices, !!expandedGoods[g.id]);
@@ -4688,61 +4672,7 @@ function switchMarketsTab(sub){
 }
 
 function parseConsumption(sv){
-  if(sv._consCache) return sv._consCache;
-  // Build state->country map
-  var s2c={};
-  Object.keys(sv.idx).forEach(function(cid){
-    var e=sv.idx[cid];
-    var start=e.pos+e.id.length+2;
-    var ob=sv.raw.indexOf('{',start);if(ob<0)return;
-    var d=1,i=ob+1,L2=Math.min(sv.raw.length,ob+500000);
-    while(i<L2&&d>0){if(sv.raw[i]==='{')d++;else if(sv.raw[i]==='}')d--;i++;}
-    var blk=sv.raw.slice(ob+1,i-1);
-    var sm=/\bstates=\{\s*([\d\s]+)\}/.exec(blk);
-    if(sm)sm[1].trim().split(/\s+/).forEach(function(sid){s2c[sid]=e.tag;});
-  });
-
-  var bm=/\nbuilding_manager=\{/.exec(sv.raw);if(!bm){sv._consCache={};return{};}
-  var ob2=sv.raw.indexOf('{',bm.index),d2=1,ii=ob2+1,lim=Math.min(sv.raw.length,ob2+60000000);
-  while(ii<lim&&d2>0){if(sv.raw[ii]==='{')d2++;else if(sv.raw[ii]==='}')d2--;ii++;}
-  var bmBlk=sv.raw.slice(ob2+1,ii-1);
-
-  var cGoods={};
-  var pos=0,len=bmBlk.length;
-  while(pos<len){
-    var nl=bmBlk.indexOf('\n',pos);if(nl<0)break;
-    var ls=nl+1,j=ls;
-    while(j<len&&bmBlk[j]>='0'&&bmBlk[j]<='9')j++;
-    if(j>ls&&j+1<len&&bmBlk[j]==='='&&bmBlk[j+1]==='{'){
-      var ob3=bmBlk.indexOf('{',ls),d3=1,k=ob3+1,lim3=Math.min(len,ob3+20000);
-      while(k<lim3&&d3>0){if(bmBlk[k]==='{')d3++;else if(bmBlk[k]==='}')d3--;k++;}
-      var blk=bmBlk.slice(ob3+1,k-1);
-      var stm=/\bstate=(\d+)/.exec(blk);
-      if(stm){
-        var country=s2c[stm[1]];
-        if(country){
-          var igm=/\binput_goods=\{/.exec(blk);
-          if(igm){
-            var igOb=blk.indexOf('{',igm.index),d4=1,kk=igOb+1,lim4=Math.min(blk.length,igOb+5000);
-            while(kk<lim4&&d4>0){if(blk[kk]==='{')d4++;else if(blk[kk]==='}')d4--;kk++;}
-            var igBlk=blk.slice(igOb+1,kk-1);
-            var gre=/(\d+)=\{\s*value=([\d.]+)/g,gm2;
-            while((gm2=gre.exec(igBlk))!==null){
-              var val=parseFloat(gm2[2]);
-              if(val>0){
-                if(!cGoods[country])cGoods[country]={};
-                if(!cGoods[country][gm2[1]])cGoods[country][gm2[1]]=0;
-                cGoods[country][gm2[1]]+=val;
-              }
-            }
-          }
-        }
-      }
-      pos=k;
-    }else{pos=nl+1;}
-  }
-  sv._consCache=cGoods;
-  return cGoods;
+  return getBuildingGoods(sv).input;
 }
 
 var currentGoodsSave2=null, goodsView2Cat='all';
