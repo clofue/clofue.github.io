@@ -6258,6 +6258,16 @@ function stopGlobe(){
 
 async function loadDemoArchive(key){
   if(location.protocol==='http:'||location.protocol==='https:'){
+    if(key==='imperia-1869'){
+      var pieces=[];
+      for(var part=1;part<=2;part++){
+        var partName=key+'.zip.part'+part;
+        var partResponse=await fetch(new URL(partName,document.baseURI));
+        if(!partResponse.ok)throw new Error('Could not load '+partName+' (HTTP '+partResponse.status+'). Upload both parts beside index.html.');
+        pieces.push(await partResponse.arrayBuffer());
+      }
+      return JSZip.loadAsync(await new Blob(pieces).arrayBuffer());
+    }
     var archive=key+'.zip';
     try{
       var response=await fetch(new URL(archive,document.baseURI));
@@ -6297,7 +6307,7 @@ async function loadDemo(){
   if(typeof JSZip==='undefined'){L('ERROR: The ZIP library could not load. Check your internet connection.');return;}
   button.disabled=true;
   try{
-    var groups=[['demo-saves',['Season 0.v3','Session 1 Autosave.v3']],['imperia-1853',['Imperia 1853-01.v3']]];
+    var groups=[['demo-saves',['Season 0.v3','Session 1 Autosave.v3']],['imperia-1853',['Imperia 1853-01.v3']],['imperia-1869',['Imperia 1869-07.v3']]];
     for(var group of groups){
       var remaining=group[1].filter(function(name){return !saves.some(function(save){return save.name===name.slice(0,-3);});});
       if(!remaining.length)continue;
